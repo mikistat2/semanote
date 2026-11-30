@@ -527,6 +527,82 @@ summary:focus-visible {
   background: linear-gradient(135deg, #ca765a, #a95544);
 }
 
+.revision-button {
+  min-height: 38px;
+  margin-top: 13px;
+  padding: 0 14px;
+  color: #fffaf3;
+  border: 1px solid #4a554c;
+  border-radius: 8px;
+  background: #4a554c;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.revision-button:disabled {
+  cursor: wait;
+  opacity: 0.65;
+}
+
+.revision-section {
+  margin-top: 14px;
+}
+
+.revision-section h3 {
+  margin: 0 0 9px;
+  color: #4a4842;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: 15px;
+  font-weight: 400;
+}
+
+.revision-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.revision-card {
+  border: 1px solid #e9e5dc;
+  border-radius: 9px;
+  background: #fdfbf6;
+}
+
+.revision-card summary {
+  min-height: 55px;
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.revision-card summary::-webkit-details-marker {
+  display: none;
+}
+
+.revision-card summary span {
+  color: #c27a5d;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.revision-card summary strong {
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.revision-card p {
+  margin: 0;
+  padding: 9px 10px 12px 39px;
+  color: #69665e;
+  border-top: 1px solid #eeeae1;
+  font-size: 11px;
+  line-height: 1.75;
+}
+
 .stop-square {
   width: 11px;
   height: 11px;

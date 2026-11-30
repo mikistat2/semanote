@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { SegmentedRecorder, pickMimeType } from "./recorder.js";
+import { createLecture, generateLectureRevision, listLectures } from "./api.js";
 
 const fmt = (seconds) => {
   const minutes = String(Math.floor(seconds / 60)).padStart(2, "0");
@@ -102,6 +103,28 @@ const DEMO_STREAM_TEXT = `${cybersecurityDemo.title}\n\n${cybersecurityDemo.summ
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 const pageFromHash = () => (window.location.hash === "#/history" ? "history" : "recorder");
+
+function parseRevisions(value) {
+  if (!value) return [];
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function backendNote(lecture) {
+  return {
+    id: lecture.id,
+    title: lecture.title || "Untitled lecture",
+    artwork: "general",
+    date: lecture.createdAt ? new Date(lecture.createdAt).toLocaleString() : "Just now",
+    summary: lecture.summary || "",
+    transcript: lecture.transcript || "",
+    revisions: parseRevisions(lecture.revisions),
+  };
+}
 
 function Icon({ name, size = 20 }) {
   const common = {
@@ -273,6 +296,26 @@ function ResultCard({ heading, text }) {
   );
 }
 
+function RevisionCards({ cards }) {
+  if (!cards?.length) return null;
+  return (
+    <section className="revision-section">
+      <h3>AI revision cards</h3>
+      <div className="revision-grid">
+        {cards.map((card, index) => (
+          <details className="revision-card" key={`${card.question}-${index}`}>
+            <summary>
+              <span>{String(index + 1).padStart(2, "0")}</span>
+              <strong className="font-ethiopic" lang="am">{card.question}</strong>
+            </summary>
+            <p className="font-ethiopic" lang="am">{card.answer}</p>
+          </details>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export default function App() {
   const [title, setTitle] = useState("");
   const [recording, setRecording] = useState(false);
@@ -289,6 +332,8 @@ export default function App() {
   const [page, setPage] = useState(pageFromHash);
   const [historySearch, setHistorySearch] = useState("");
   const [stream, setStream] = useState(null);
+  const [revisionLoading, setRevisionLoading] = useState(false);
+  const [revisionError, setRevisionError] = useState("");
   const recorderRef = useRef(null);
   const tickRef = useRef(null);
   const unsupported = pickMimeType() === null || !navigator.mediaDevices?.getUserMedia;
@@ -307,30 +352,50 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    try {
-      const saved = window.localStorage.getItem(HISTORY_STORAGE_KEY);
-      if (saved) {
-        const savedNotes = JSON.parse(saved);
-        if (
-          !Array.isArray(savedNotes) ||
-          savedNotes.some((note) => !note || typeof note.id !== "string" || typeof note.title !== "string")
-        ) {
-          throw new Error("Saved history has an invalid format.");
+    let cancelled = false;
+    async function loadHistory() {
+      let savedNotes = [];
+      try {
+        const saved = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (!Array.isArray(parsed) || parsed.some((note) => !note || typeof note.id !== "string")) {
+            throw new Error("Saved history has an invalid format.");
+          }
+          savedNotes = parsed;
         }
-        const savedIds = new Set(savedNotes.map((note) => note.id));
-        const history = [...savedNotes, ...DEMO_HISTORY_SEEDS.filter((note) => !savedIds.has(note.id))];
-        setNotes(history);
-        setSelectedId(savedNotes[0]?.id || history[0]?.id || null);
-      } else {
-        setNotes(DEMO_HISTORY_SEEDS);
-        setSelectedId(DEMO_HISTORY_SEEDS[0]?.id || null);
+      } catch (err) {
+        console.error("Could not load note history:", err.message);
       }
-    } catch (err) {
-      console.error("Could not load note history:", err.message);
-      setHistoryError("Saved notes could not be loaded from this browser.");
-    } finally {
-      setHistoryReady(true);
+
+      try {
+        const lectures = await listLectures();
+        if (cancelled) return;
+        const backendNotes = lectures.filter((lecture) => lecture.status === "done").map(backendNote);
+        const ids = new Set([...backendNotes.map((note) => note.id), ...savedNotes.map((note) => note.id)]);
+        const history = [
+          ...backendNotes,
+          ...savedNotes.filter((note) => !backendNotes.some((backend) => backend.id === note.id)),
+          ...DEMO_HISTORY_SEEDS.filter((note) => !ids.has(note.id)),
+        ];
+        setNotes(history);
+        setSelectedId(history[0]?.id || null);
+      } catch (err) {
+        if (cancelled) return;
+        console.warn("Backend history unavailable:", err.message);
+        const ids = new Set(savedNotes.map((note) => note.id));
+        const history = [...savedNotes, ...DEMO_HISTORY_SEEDS.filter((note) => !ids.has(note.id))];
+        setNotes(history);
+        setSelectedId(history[0]?.id || null);
+        setHistoryError("Server history is unavailable. Showing notes stored on this device.");
+      } finally {
+        if (!cancelled) setHistoryReady(true);
+      }
     }
+    loadHistory();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   useEffect(() => {
@@ -392,31 +457,44 @@ export default function App() {
       return;
     }
 
-    for (let offset = 0; offset < DEMO_STREAM_TEXT.length; offset += 10) {
-      const progress = offset / DEMO_STREAM_TEXT.length;
-      setProcessingStatus(
-        progress < 0.38
-          ? "Listening to your recording…"
-          : progress < 0.82
-            ? "Transcribing your voice…"
-            : "Preparing your note…"
-      );
-      setProcessingPreview(DEMO_STREAM_TEXT.slice(0, offset + 10));
-      await delay(85);
-    }
+    setProcessingStatus("Transcribing the audio in Amharic…");
+    setProcessingPreview("ጽሑፍ እየተሰራ ነው");
 
-    await delay(500);
-    const note = {
-      ...cybersecurityDemo,
-      id: `demo-${Date.now()}`,
-      title: title.trim() || cybersecurityDemo.title,
-      date: new Date().toLocaleString(),
-    };
-    setNotes((current) => [note, ...current]);
-    setLatestNote(note);
-    setSelectedId(note.id);
-    setTitle("");
-    setPhase("done");
+    try {
+      const lecture = await createLecture(title.trim(), segments);
+      setProcessingStatus("Generating an AI summary…");
+      const note = backendNote(lecture);
+      setNotes((current) => [note, ...current.filter((item) => item.id !== note.id)]);
+      setLatestNote(note);
+      setSelectedId(note.id);
+      setTitle("");
+      setPhase("done");
+      setError("");
+    } catch (err) {
+      const failedLecture = err?.lecture;
+      setPhase("error");
+      setError(err?.message || "The recording could not be processed.");
+      if (failedLecture?.id) {
+        setNotes((current) => [backendNote(failedLecture), ...current.filter((item) => item.id !== failedLecture.id)]);
+      }
+    }
+  }
+
+  async function generateRevision(note) {
+    if (!note?.id) return;
+    setRevisionLoading(true);
+    setRevisionError("");
+    try {
+      const updated = await generateLectureRevision(note.id);
+      const revised = backendNote(updated);
+      revised.revisions = parseRevisions(updated.revisions);
+      setNotes((current) => current.map((item) => (item.id === revised.id ? revised : item)));
+      if (latestNote?.id === revised.id) setLatestNote(revised);
+    } catch (err) {
+      setRevisionError(err?.message || "Revision cards could not be generated.");
+    } finally {
+      setRevisionLoading(false);
+    }
   }
 
   function addDemoNote() {
@@ -533,6 +611,14 @@ export default function App() {
                     <p className="font-ethiopic transcript-text" lang="am">{latestNote.transcript}</p>
                   </details>
                 )}
+                {latestNote.revisions?.length ? (
+                  <RevisionCards cards={latestNote.revisions} />
+                ) : (
+                  <button className="revision-button" onClick={() => generateRevision(latestNote)} disabled={revisionLoading}>
+                    {revisionLoading ? "Generating revisions…" : "Generate AI revisions"}
+                  </button>
+                )}
+                {revisionError && <p className="inline-message error-message" role="alert">{revisionError}</p>}
               </section>
             )}
 
@@ -607,6 +693,16 @@ export default function App() {
                         <p className="font-ethiopic transcript-text" lang="am">{selectedNote.transcript}</p>
                       </details>
                     )}
+                    {selectedNote.revisions?.length ? (
+                      <RevisionCards cards={selectedNote.revisions} />
+                    ) : (
+                      selectedNote.summary && (
+                        <button className="revision-button" onClick={() => generateRevision(selectedNote)} disabled={revisionLoading}>
+                          {revisionLoading ? "Generating revisions…" : "Generate AI revisions"}
+                        </button>
+                      )
+                    )}
+                    {revisionError && <p className="inline-message error-message" role="alert">{revisionError}</p>}
                   </div>
                 </article>
               )}
